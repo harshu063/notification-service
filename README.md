@@ -2,11 +2,40 @@
 
 A project-based High-Level Design (HLD) and implementation exercise for building a reliable, multi-channel event notification platform.
 
+## Table of contents
+
+- [What does this service do?](#what-does-this-service-do)
+- [Services in this project](#services-in-this-project)
+- [Getting started](#getting-started)
+- [Configuration](#configuration)
+- [How to run](#how-to-run)
+- [Verification](#verification)
+- [Architecture and delivery semantics](#proposed-architecture)
+- [Current status](#current-status)
+- [Author](#author)
+
+## What does this service do?
+
+Today it consumes canonical events from Kafka, validates their envelopes and ordering keys, and stores a deduplicated PostgreSQL inbox record. Webhook, email, and mobile/push delivery are planned, not yet operating. The goal is a reliable notification pipeline for events from the other services.
+
+## Services in this project
+
+| Repository | Responsibility |
+| --- | --- |
+| [API-GATEWAY](https://github.com/harshu063/API-GATEWAY) | Routing, JWT checks, browser OIDC session. |
+| [AuthenticationService](https://github.com/harshu063/AuthenticationService) | Accounts and OIDC issuer. |
+| [products-categories-service](https://github.com/harshu063/products-categories-service) | MySQL product/category catalog. |
+| [order-service](https://github.com/harshu063/order-service) | Idempotent customer orders and payment-driven state. |
+| [PaymentService](https://github.com/harshu063/PaymentService) | Stripe payment attempts, verified callbacks, outcome events. |
+| [notification-service](https://github.com/harshu063/notification-service) | Kafka inbox and future multi-channel delivery. |
+| [service-discovery](https://github.com/harshu063/service-discovery) | Optional Eureka registry. |
+| [event-noti-frontend](https://github.com/harshu063/event-noti-frontend) | Browser workspace and operator UI. |
+
 ## Problem statement
 
 Multiple upstream services produce business events such as order updates, payment failures, security alerts, and report completion. Each event may need to notify a webhook subscriber, an email recipient, or a mobile device.
 
-The platform must accept up to **100,000 events per second at peak**, absorb bursts, isolate downstream failures, prevent unintended duplicate notifications, preserve ordering where the business requires it, and provide an explainable delivery history.
+The target peak is approximately **100,000 events**. The time window and resulting events-per-second target still need to be agreed before capacity is claimed. The design must absorb bursts, isolate downstream failures, prevent unintended duplicates, preserve ordering where required, and provide an explainable history.
 
 ## Planned capabilities
 
@@ -68,22 +97,34 @@ Kafka is the durable asynchronous event backbone. PostgreSQL stores queryable st
 - TypeScript and React for the internal operator console
 - Metrics, structured logs, traces, health checks, and audit records from the beginning
 
-Technology choices will be pinned when implementation begins and recorded through Architecture Decision Records (ADRs).
+The first implementation uses Spring Boot 3.4.2 and Java 21. Production topology and provider choices remain decisions.
 
 ## Implemented first slice
 
-The current branch adds a Spring Boot Kafka consumer and PostgreSQL inbox. It validates the v1 event envelope, requires the Kafka record key to equal `orderingKey`, stores each event once by `eventId`, and retains the optional aggregate sequence for diagnostics. Consumer failures retry three times and then go to `<source-topic>.DLT`; provision the DLT with at least the source topic's partition count in shared environments.
+The current implementation includes a Spring Boot Kafka consumer and PostgreSQL inbox. It validates the v1 event envelope, requires the Kafka record key to equal `orderingKey`, stores each event once by `eventId`, and retains the optional aggregate sequence for diagnostics. Consumer failures retry three times and then go to `<source-topic>.DLT`; provision the DLT with at least the source topic's partition count in shared environments.
 
-This is event intake only. Recipient subscriptions, channel routing, delivery outbox/dispatcher, webhook/email/push providers, authentication for producer access, and operational APIs remain future work. The 100,000 events/second target is not claimed as achieved; partition count, consumer concurrency, database batching, and provider quotas require load testing before that target can be accepted.
+This is event intake only. Recipient subscriptions, channel routing, delivery outbox/dispatcher, webhook/email/push providers, authentication for producer access, and operational APIs remain future work. The peak target is not claimed as achieved; its time window, partition count, consumer concurrency, database batching, and provider quotas require load testing.
 
-### Local development
+## Getting started
+
+Install Java 21 and Docker. Clone this repository and use [`compose.yaml`](compose.yaml) for a local PostgreSQL/Kafka sandbox; its single broker and local database password are not production settings.
+
+## Configuration
+
+Use [`.env.example`](.env.example) for the key list. Set `NOTIFICATION_DB_URL`, `NOTIFICATION_DB_USERNAME`, `NOTIFICATION_DB_PASSWORD`, and `KAFKA_BOOTSTRAP_SERVERS` for your environment. `NOTIFICATION_SERVER_PORT` defaults to 8086; the topic, group and concurrency settings can be overridden with `NOTIFICATION_KAFKA_TOPIC`, `NOTIFICATION_KAFKA_GROUP`, and `NOTIFICATION_KAFKA_CONCURRENCY`. Do not commit real credentials.
+
+## How to run
 
 1. Start PostgreSQL and Kafka with `docker compose up -d`.
 2. Create the `platform.events.v1` topic with six partitions and a matching `platform.events.v1.DLT` topic.
 3. Set local overrides from `.env.example` in the shell or IDE.
 4. Run `mvn test` and then `mvn spring-boot:run`.
 
-Producers must publish the canonical envelope described in [`../project-docs/contracts/events/event-envelope-v1.schema.json`](../project-docs/contracts/events/event-envelope-v1.schema.json) and use its `orderingKey` as the Kafka key. Ordering is per key and partition; there is no global ordering guarantee.
+Producers must publish the canonical envelope described in [`contracts/events/event-envelope-v1.schema.json`](contracts/events/event-envelope-v1.schema.json) and use its `orderingKey` as the Kafka key. Ordering is per key and partition; there is no global ordering guarantee.
+
+## Verification
+
+Run `mvn test` with Docker available for Kafka/PostgreSQL integration tests. A successful consumer test proves inbox acceptance and deduplication, not email/webhook/push delivery or the peak workload.
 
 ## Delivery semantics
 
@@ -124,7 +165,7 @@ Strict streams serialize work per key and define what happens when a prior event
 3. **Webhook vertical slice** — subscriptions, signed delivery, SSRF protection, retries, DLQ, replay, and attempt timeline.
 4. **Email and mobile push** — templates, preferences, provider adapters, callbacks, and token/address hygiene.
 5. **Ordering and replay** — per-key sequence state, gap handling, retry scheduling, controlled replay, and audit.
-6. **Scale validation** — representative workload generator and proof of the agreed 100k-events/s profile.
+6. **Scale validation** — representative workload generator and proof of the agreed peak profile once its time window is defined.
 7. **Production readiness** — authentication, tenant isolation, privacy, observability, operations, and security testing.
 8. **Regional recovery** — tested RTO/RPO, regional fencing, failover, reconciliation, and failback.
 
@@ -154,7 +195,7 @@ Later phases add endpoint, subscription, template, DLQ, replay, provider-health,
 
 ## Current status
 
-The repository begins documentation-first. Application code should be added only after the initial contracts and architecture decisions are reviewed.
+The Kafka-to-PostgreSQL inbox slice is implemented. Delivery channels, operator APIs, and capacity validation are not.
 
 ## Initial implementation milestone
 
@@ -164,7 +205,11 @@ The first milestone is a tested vertical path:
 POST event -> Kafka acknowledgement -> consumer materialization -> PostgreSQL -> status query
 ```
 
-Completion requires unit and real Kafka/PostgreSQL integration tests for duplicates, conflicts, crashes, rebalances, unavailable dependencies, and eventual status visibility.
+The inbox portion is present; the HTTP ingestion and query endpoints in this diagram remain future work. Kafka/PostgreSQL integration tests cover the current consumer boundary, not a complete notification journey.
+
+## Author
+
+Harsh Gehlot
 
 ## License
 
